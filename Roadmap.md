@@ -1,7 +1,7 @@
 # lmux — 进度与路线图
 
-**更新日期:** 2026-09-05
-**当前版本:** 1.0.171+（master 单线双产物；swiftterm 已冻结并入）
+**更新日期:** 2026-09-12
+**当前版本:** 1.0.239（master 单线双产物；发布为 arm64 + x86_64 两个包）
 
 ---
 
@@ -11,13 +11,36 @@
 - **双渲染后端** — SwiftTerm（forkpty）与 Ghostty（libghostty exec + viewport 轮询），Preferences 可切换
 - **多 Agent 支持** — CodeBuddy / Claude，`--resume <id>` 恢复历史，find-session 绑定
 - **会话生命周期** — 右键 Attach / Edit / Rename / Delete / Export / Import；Kill 停止；分屏终端
-- **上下文监控** — 侧边栏显示上下文百分比 + 当前模型名（CodeBuddy JSONL usage 实时扫描）
+- **上下文监控** — 侧边栏显示上下文百分比 + 当前模型名（CodeBuddy JSONL usage 精确读取）。估算积分显示已于 1.0.239 移除（估算不准）
 - **会话导出/导入** — `.lmuxsession` 自包含文件（agent 类型、项目目录、会话 ID、完整 JSONL），支持冲突覆盖/新建副本
 - **会话编辑** — 修改项目路径（跨机器路径不一致）、会话名、绑定对话 ID（仅停止状态可编辑）
-- **通知** — OSC 9/777 桌面通知、后台完成提醒环
+- **通知** — OSC 9/777 桌面通知、后台完成提醒环、**等待输入检测**（agent 答完一轮停下时高亮该会话并推一次通知）
+- **跨 Mac 会话同步** — 置顶会话增量同步到共享目录（iCloud / Syncthing），冲突保留两份；导入时自动本地化历史路径
+- **会话库（Agent 浏览器）** — 列出本机全部历史对话，按标题/摘要/路径搜索、按 agent 过滤、单击预览、星标收藏
+- **双架构发布** — Homebrew cask 按 `on_arm` / `on_intel` 分发：Apple Silicon 用 Ghostty，Intel 用 SwiftTerm（macOS 12+）
 - **整机备份** — 导出/导入 tar.gz（含 sessions.db、codebuddy/claude 配置与对话）
 - **主题** — 8 个预设终端主题，实时切换
 - **文件拖拽** — 拖文件到终端插入引用路径
+
+---
+
+## 近期完成（1.0.227 → 1.0.239）
+
+| 版本 | 内容 |
+|------|------|
+| 1.0.227 | GitHub Release 流水线 + Homebrew cask（`version :latest`，发布即生效） |
+| 1.0.230-232 | **resume 前 cwd 本地化** — 打开会话前把 JSONL 内记录的 cwd 重写为当前项目目录（流式实现，80MB+ 会话无内存峰值）。跨机器/跨用户名历史不再开出空对话 |
+| 1.0.231 | **后端断开自愈** — 轮询失败先重试两次，仍失败则自动重启 backend 并重载 token，不再需要重启 app |
+| 1.0.233-235 | **Intel（x86_64）构建** — SwiftTerm 渲染器 + macOS 12；CI 在同一 runner 交叉编译两个架构（含架构自检，非 x86_64 直接 fail）；cask 双架构分发 |
+| 1.0.236-237 | **等待输入检测** — 读会话 JSONL 尾部判断本轮是否结束（`turn-metrics` 或 assistant+completed；`function_call`/`reasoning` 视为在忙；快照/摘要等噪音跳过），文件静默 ≥18s 且进程存活 → 侧边栏提示环 + 一次通知；同一轮不重复打扰 |
+| 1.0.238-239 | **移除估算积分** — 统计面板去掉积分列与排序项（估算不准），文档与推广材料同步清理；后端 `CreditForUsage` 保留，待有准确数据源可恢复 |
+
+### 技术要点（本轮）
+
+1. **判定与计量共用一次尾扫** — `/api/agent/context` 原本要读两遍 JSONL（tokens + credit），1.0.237 起一次扫描同时产出用量、模型、活动状态，并顺带给出 `awaiting_input`
+2. **running 门控只在前端** — 后端 DB 的 `status` 字段不反映进程存活（进程由前端拉起），因此"是否在等输入"由前端结合 `isSessionActive` 决定
+3. **cwd 本地化的流式实现** — 先扫一遍判断是否需要改，无差异直接返回；需要改则写临时文件后原子替换，避免整文件读入内存
+4. **通知去重按"轮次"** — 同一轮等待只通知一次；用户看过不清除去重标记，等 agent 重新干活才重置
 
 ---
 
@@ -70,9 +93,10 @@
 2. ✅ **会话置顶/收藏 + 分组折叠**
    - 后端 `pinned` 字段（迁移 v2）+ `POST /api/sessions/{id}/pin`，列表按置顶优先排序
    - 前端置顶组 + 按 agent 类型分组，可折叠；右键 Pin/Unpin，行内星标
-3. ✅ **上下文/成本统计面板**
-   - `GET /api/sessions/usage` 聚合每个会话 tokens/credit/model/context_window
-   - 前端 Usage Statistics… 面板：按积分/Token/上下文/名称排序，上下文进度条
+3. ✅ **上下文统计面板**
+   - `GET /api/sessions/usage` 聚合每个会话 tokens/model/context_window
+   - 前端 Usage Statistics… 面板：按 Token/上下文/名称排序，上下文进度条
+   - 注：曾同时展示估算积分，1.0.239 因估算不准移除（后端计算保留）
 
 ### P1 — 导入导出增强（延续现有功能）
 
@@ -85,7 +109,7 @@
 5. **拖拽导入** — `.lmuxsession` 文件拖进窗口直接导入
 6. **批量导出** — 多选会话一键导出多个文件
 7. **导入预览** — 导入前显示会话名/大小/agent/对话条数
-8. **导出 JSONL 时同步 cwd** — 可选重写 JSONL 内 cwd 字段，解决跨机器路径问题
+8. ✅ **跨机器 cwd 问题** — 已由 1.0.230 起的"resume 前自动本地化"解决：流式重写会话 JSONL 内所有 cwd 字段，比"导出时同步"更彻底且无需用户操作
 
 ### P2 — 终端体验
 
